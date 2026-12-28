@@ -13,8 +13,9 @@ const playlists = new Map();
 const saved = JSON.parse(localStorage.getItem('player') || '{}');
 // queue = urutan putar, order = urutan asli sebelum diacak
 const p = { queue: [], order: [], pos: -1, shuffle: false, repeat: 'off', ...saved.p };
-let ctx = [];          // id lagu yang sedang tampil di layar
-let route = '#songs';
+let ctx = [];          // id lagu di daftar utama layar ini
+let shelves = {};      // id lagu per rak di beranda
+let route = '#home';
 let pane = 'cover';
 let sleepAt = 0;       // waktu berhenti (ms), atau 'end' = setelah lagu ini
 let importing = false;
@@ -31,9 +32,9 @@ function coverUrl(blob) {
 const art = s => `<div class="art" style="--h:${Number(s?.hue ?? 165)}">${
   s?.cover ? `<img src="${coverUrl(s.cover)}" alt="" loading="lazy">` : ''}</div>`;
 
-const row = (s, i, act = 'play') => `
+const row = (s, i, act = 'play', shelf = '') => `
   <li class="row${s === current() && (act === 'play' || i === p.pos) ? ' current' : ''}" data-song="${esc(s.id)}">
-    <button class="row-main" data-act="${act}" data-i="${i}">
+    <button class="row-main" data-act="${act}" data-i="${i}" data-shelf="${shelf}">
       ${art(s)}<div class="txt"><b>${esc(s.title)}</b><span>${esc(s.artist)}</span></div>
       <span class="dur">${s.duration ? time(s.duration) : ''}</span>
     </button>
@@ -77,6 +78,38 @@ const AUTO = {
 };
 const playlistSongs = id => AUTO[id] ? AUTO[id][1]() : (playlists.get(id)?.songs || []).map(x => songs.get(x)).filter(Boolean);
 
+// Rak geser di beranda. Daftar id-nya disimpan supaya tombol putar tahu antreannya.
+const shelf = (title, inner, cls = '', href = '') => inner && `<section class="block">
+  <h2>${href ? `<a href="${href}">${title}${icon('back')}</a>` : title}</h2><div class="shelf ${cls}">${inner}</div></section>`;
+function songCards(name, list) {
+  shelves[name] = list.map(s => s.id);
+  return list.map((s, i) => `<button data-act="play" data-shelf="${name}" data-i="${i}">${art(s)}<div class="txt"><b>${esc(s.title)}</b><span>${esc(s.artist)}</span></div></button>`).join('');
+}
+const luck = new Map();   // urutan acak yang tetap sama selama aplikasi terbuka
+const lucky = s => luck.get(s.id) ?? luck.set(s.id, Math.random()).get(s.id);
+
+function home() {
+  const h = new Date().getHours();
+  const hello = h < 4 ? 'malam' : h < 11 ? 'pagi' : h < 15 ? 'siang' : h < 18 ? 'sore' : 'malam';
+  const list = [...songs.values()];
+  const recent = list.filter(s => s.last).sort((a, b) => b.last - a.last).slice(0, 12);
+  // Yang sering diputar dan favorit lebih mungkin muncul, sisanya acak.
+  const score = s => lucky(s) + (s.fav ? 0.4 : 0) + Math.min(s.plays, 10) * 0.04;
+  const quick = [...list].sort((a, b) => score(b) - score(a)).slice(0, 20);
+  shelves.quick = quick.map(s => s.id);
+  shelves.all = shuffled(list.map(s => s.id));
+  const albums = [...group(albumKey)].filter(([, l]) => l[0].album).sort((a, b) => lucky(b[1][0]) - lucky(a[1][0])).slice(0, 12);
+  const artists = [...group(s => s.artist)].sort((a, b) => b[1].length - a[1].length).slice(0, 12);
+  return `<h1>Selamat ${hello}</h1>
+    <div class="chips"><button data-act="play" data-shelf="all" data-i="0">Acak semua</button>
+      ${Object.entries(AUTO).map(([id, [t]]) => `<a href="#playlist/${id}">${t}</a>`).join('')}</div>`
+    + shelf('Terakhir diputar', songCards('recent', recent), 'large')
+    + shelf('Pilihan cepat', quick.map((s, i) => row(s, i, 'play', 'quick')).join(''), 'quick')
+    + shelf('Album untukmu', albums.map(([k, l]) => card(`#album/${encodeURIComponent(k)}`, withCover(l), l[0].album, l[0].albumArtist)).join(''), '', '#albums')
+    + shelf('Artis', artists.map(([k, l]) => card(`#artist/${encodeURIComponent(k)}`, withCover(l), k, count(l.length))).join(''), 'round', '#artists')
+    + shelf('Baru ditambahkan', songCards('fresh', AUTO.recent[1]().slice(0, 12)), '', '#playlist/recent');
+}
+
 function render() {
   const view = $('#view');
   const [name, arg] = [route.slice(1).split('/')[0], decodeURIComponent(route.split('/').slice(1).join('/'))];
@@ -85,6 +118,7 @@ function render() {
   for (const a of $('#nav').children) a.toggleAttribute('aria-current', a.hash === `#${tab}`);
   $('#top').hidden = !songs.size;
   ctx = [];
+  shelves = {};
 
   if (!songs.size) {
     view.innerHTML = `<div class="empty"><h1>Musikmu, di aplikasimu.</h1>
@@ -97,6 +131,8 @@ function render() {
       return words.every(w => hay.includes(w));
     });
     view.innerHTML = found.length ? songList(found) : `<p class="note">Tidak ada lagu yang cocok dengan “${esc(q)}”.</p>`;
+  } else if (name === 'home') {
+    view.innerHTML = home();
   } else if (name === 'albums') {
     const groups = [...group(albumKey)].filter(([, l]) => l[0].album).sort((a, b) => cmp(a[1][0].album, b[1][0].album));
     view.innerHTML = heading('Album', `${groups.length} album`) + (groups.length
@@ -141,6 +177,7 @@ function markCurrent() {
 
 /* ---------- Pemutar ---------- */
 
+let backdropOf = null;
 function renderPlayer() {
   const s = current();
   document.documentElement.classList.toggle('has-song', !!s);
@@ -151,6 +188,11 @@ function renderPlayer() {
     return;
   }
   document.documentElement.style.setProperty('--hue', s.hue);
+  if (backdropOf !== s) {
+    backdropOf = s;
+    for (const el of document.querySelectorAll('.backdrop')) el.innerHTML = s.cover ? `<img src="${coverUrl(s.cover)}" alt="">` : '';
+  }
+  $('#now-thumb').innerHTML = art(s);
   document.title = `${s.title} · ${s.artist}`;
   $('#mini-open').innerHTML = `${art(s)}<div class="txt"><b>${esc(s.title)}</b><span>${esc(s.artist)}</span></div>`;
   $('#now-title').textContent = s.title;
@@ -172,8 +214,8 @@ let lyricEl = null;
 function renderPane() {
   const s = current(), el = $('#pane');
   if (!s || $('#now').hidden) return;
-  for (const b of document.querySelectorAll('.tabs button')) b.ariaPressed = b.dataset.pane === pane;
-  el.className = `pane-${pane}`;
+  for (const b of document.querySelectorAll('.extras [data-pane]')) b.ariaPressed = b.dataset.pane === pane;
+  $('#now').dataset.pane = pane;
   lyricEl = null;
   if (pane === 'cover') el.innerHTML = art(s);
   else if (pane === 'queue') {
@@ -351,6 +393,7 @@ audio.addEventListener('timeupdate', () => {
   if (s && !counted && audio.currentTime > Math.min(30, (audio.duration || 60) / 2)) {
     counted = true;
     s.plays++;
+    s.last = Date.now();
     db.put('songs', s);
   }
 });
@@ -370,6 +413,7 @@ audio.addEventListener('error', () => {
 });
 audio.addEventListener('playing', () => { failures = 0; });
 for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => {
+  document.documentElement.classList.toggle('playing', !audio.paused);
   for (const b of document.querySelectorAll('[data-act=toggle]')) {
     b.innerHTML = icon(audio.paused ? 'play' : 'pause');
     b.ariaLabel = audio.paused ? 'Putar' : 'Jeda';
@@ -397,6 +441,29 @@ if ('mediaSession' in navigator) {
 const seek = $('#seek');
 seek.addEventListener('input', () => { seeking = true; renderTime(); });
 seek.addEventListener('change', () => { audio.currentTime = Number(seek.value); seeking = false; renderTime(); });
+
+const volume = $('#volume');
+function setVolume(v) {
+  audio.volume = volume.value = v;
+  volume.style.setProperty('--p', `${v * 100}%`);
+  localStorage.setItem('volume', v);
+}
+volume.addEventListener('input', () => setVolume(volume.value));
+setVolume(localStorage.getItem('volume') ?? 1);
+
+// Geser: ke bawah menutup pemutar, ke samping (di cover) pindah lagu.
+let touch = null;
+$('#now').addEventListener('touchstart', e => {
+  const free = pane === 'cover' && e.target.closest('#pane');
+  touch = e.touches.length === 1 && (free || e.target.closest('#now header, #title')) ? { x: e.touches[0].clientX, y: e.touches[0].clientY, free } : null;
+}, { passive: true });
+$('#now').addEventListener('touchend', e => {
+  if (!touch) return;
+  const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
+  if (dy > 70 && dy > Math.abs(dx)) actions['close-now']();
+  else if (touch.free && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) dx < 0 ? next() : prev();
+  touch = null;
+}, { passive: true });
 
 /* ---------- Tambah & hapus lagu ---------- */
 
@@ -532,17 +599,18 @@ const actions = {
     + '<p style="margin-top:12px">MP3, M4A, FLAC, OGG, Opus, WAV. File lirik .lrc dengan nama yang sama ikut terpasang.</p>'),
   'pick-files': () => { sheet.close(); $('#pick-files').click(); },
   'pick-folder': () => { sheet.close(); $('#pick-folder').click(); },
-  play: d => playList(ctx, Number(d.i)),
+  play: d => playList(d.shelf ? shelves[d.shelf] : ctx, Number(d.i)),
   'play-shuffled': () => { p.shuffle = true; playList(ctx, Math.floor(Math.random() * ctx.length)); },
   jump: d => load(Number(d.i)),
   unqueue: d => unqueue(Number(d.i)),
   toggle, prev, next: () => next(), shuffle: toggleShuffle,
   repeat: () => { p.repeat = { off: 'all', all: 'one', one: 'off' }[p.repeat]; queueChanged(); },
   'seek-to': d => { audio.currentTime = Number(d.t); renderTime(); },
-  pane: d => { pane = d.pane; renderPane(); if (pane === 'queue') $('#pane .current')?.scrollIntoView({ block: 'center' }); },
+  pane: d => { pane = pane === d.pane ? 'cover' : d.pane; renderPane(); if (pane === 'queue') $('#pane .current')?.scrollIntoView({ block: 'center' }); },
   'close-now': () => { location.hash = route; },
   'fav-now': () => setFav(current()),
   menu: d => songMenu(d.id),
+  'menu-now': () => songMenu(current().id),
   'm-next': () => { sheet.close(); enqueue(sheetSong, true); },
   'm-queue': () => { sheet.close(); enqueue(sheetSong, false); },
   'm-fav': () => { sheet.close(); setFav(songs.get(sheetSong)); },
@@ -612,7 +680,7 @@ function navigate() {
   $('#now').hidden = !open;
   $('#main').inert = $('#nav').inert = $('#mini').inert = open;
   if (open) return renderPlayer();
-  const to = !location.hash || location.hash === '#now' ? '#songs' : location.hash;
+  const to = !location.hash || location.hash === '#now' ? '#home' : location.hash;
   if (to === route && $('#view').hasChildNodes()) return;
   route = to;
   $('#search').value = '';

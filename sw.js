@@ -1,7 +1,7 @@
 // Menyimpan file aplikasi supaya bisa dibuka offline. Lagu ada di IndexedDB, bukan di sini.
 const CACHE = 'musik-app';
 const SHELL = ['./', 'style.css', 'app.js', 'db.js', 'import.js', 'manifest.webmanifest',
-  'vendor/music-metadata.js', 'vendor/bricolage.woff2', 'icons/192.png', 'icons/512.png'];
+  'vendor/music-metadata.js', 'icons/192.png', 'icons/512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

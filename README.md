@@ -4,10 +4,11 @@ Pemutar musik pribadi. Lagu disimpan di dalam browser perangkatmu (IndexedDB), t
 
 - MP3, M4A, FLAC, OGG, Opus, WAV (tergantung dukungan browser)
 - Judul, artis, album, dan cover dibaca dari file
+- Beranda dengan lagu terakhir diputar dan pilihan cepat
 - Album, artis, playlist, favorit, pencarian
 - Antrean, acak, ulangi, timer tidur
 - Lirik berjalan dari file `.lrc` bernama sama dengan lagunya
-- Kontrol di layar kunci, warna mengikuti cover
+- Kontrol di layar kunci, latar mengikuti cover, geser cover untuk pindah lagu
 
 ## Menjalankan di komputer
 
@@ -33,4 +34,4 @@ Lagu tersimpan per perangkat dan per alamat. Menghapus data situs di browser jug
 | `import.js` | Membaca tag, cover, lirik |
 | `db.js` | Penyimpanan |
 | `sw.js` | Dukungan offline |
-| `vendor/` | [music-metadata](https://github.com/Borewit/music-metadata) (MIT) dibundel esbuild, font [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) (OFL) |
+| `vendor/` | [music-metadata](https://github.com/Borewit/music-metadata) (MIT) dibundel esbuild |
