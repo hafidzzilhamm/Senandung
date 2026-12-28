@@ -1,4 +1,4 @@
-# Musik
+# Senandung
 
 Pemutar musik pribadi. Lagu disimpan di dalam browser perangkatmu (IndexedDB), tidak dikirim ke server mana pun, dan bisa diputar offline.
 

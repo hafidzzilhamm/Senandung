@@ -183,7 +183,7 @@ function renderPlayer() {
   document.documentElement.classList.toggle('has-song', !!s);
   $('#mini').hidden = !s;
   if (!s) {
-    document.title = 'Musik';
+    document.title = 'Senandung';
     if (location.hash === '#now') location.replace(route);
     return;
   }
