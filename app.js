@@ -38,6 +38,8 @@ function coverUrl(blob) {
   if (!urls.has(blob)) urls.set(blob, URL.createObjectURL(blob));
   return urls.get(blob);
 }
+// Cover online yang gagal dimuat disembunyikan, gradasi di belakangnya yang terlihat.
+document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
 const art = s => `<div class="art" style="--h:${Number(s?.hue ?? 165)}">${
   s?.cover ? `<img src="${esc(coverUrl(s.cover))}" alt="" loading="lazy">` : ''}</div>`;
 
