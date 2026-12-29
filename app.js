@@ -1,8 +1,9 @@
 import * as db from './db.js';
 import { readSong, isAudio, isLrc, parseLrc, baseName, songId } from './import.js';
+import * as online from './online.js';
+import { player } from './player.js';
 
 const $ = s => document.querySelector(s);
-const audio = $('#audio');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const icon = n => `<svg><use href="#i-${n}"/></svg>`;
 const cmp = new Intl.Collator('id', { numeric: true, sensitivity: 'base' }).compare;
@@ -20,17 +21,25 @@ let pane = 'cover';
 let sleepAt = 0;       // waktu berhenti (ms), atau 'end' = setelah lagu ini
 let importing = false;
 
-const current = () => songs.get(p.queue[p.pos]);
+// Lagu online yang belum disimpan ke koleksi: hasil pencarian, isi antrean, riwayat.
+const streamed = new Map();
+const songOf = id => songs.get(id) || streamed.get(id);
+const remember = list => list.map(s => songOf(s.id) || (streamed.set(s.id, s), s));
+let history = JSON.parse(localStorage.getItem('history') || '[]');
+const slim = ({ lyrics, ...s }) => s;     // lirik dicari ulang, tidak perlu ikut disimpan
+
+const current = () => songOf(p.queue[p.pos]);
 
 /* ---------- Tampilan ---------- */
 
 const urls = new WeakMap();
 function coverUrl(blob) {
+  if (typeof blob === 'string') return blob;
   if (!urls.has(blob)) urls.set(blob, URL.createObjectURL(blob));
   return urls.get(blob);
 }
 const art = s => `<div class="art" style="--h:${Number(s?.hue ?? 165)}">${
-  s?.cover ? `<img src="${coverUrl(s.cover)}" alt="" loading="lazy">` : ''}</div>`;
+  s?.cover ? `<img src="${esc(coverUrl(s.cover))}" alt="" loading="lazy">` : ''}</div>`;
 
 const row = (s, i, act = 'play', shelf = '') => `
   <li class="row${s === current() && (act === 'play' || i === p.pos) ? ' current' : ''}" data-song="${esc(s.id)}">
@@ -92,7 +101,7 @@ function home() {
   const h = new Date().getHours();
   const hello = h < 4 ? 'malam' : h < 11 ? 'pagi' : h < 15 ? 'siang' : h < 18 ? 'sore' : 'malam';
   const list = [...songs.values()];
-  const recent = list.filter(s => s.last).sort((a, b) => b.last - a.last).slice(0, 12);
+  const recent = [...list, ...history.filter(s => !songs.has(s.id)).map(s => songOf(s.id))].filter(s => s?.last).sort((a, b) => b.last - a.last).slice(0, 12);
   // Yang sering diputar dan favorit lebih mungkin muncul, sisanya acak.
   const score = s => lucky(s) + (s.fav ? 0.4 : 0) + Math.min(s.plays, 10) * 0.04;
   const quick = [...list].sort((a, b) => score(b) - score(a)).slice(0, 20);
@@ -101,38 +110,138 @@ function home() {
   const albums = [...group(albumKey)].filter(([, l]) => l[0].album).sort((a, b) => lucky(b[1][0]) - lucky(a[1][0])).slice(0, 12);
   const artists = [...group(s => s.artist)].sort((a, b) => b[1].length - a[1].length).slice(0, 12);
   return `<h1>Selamat ${hello}</h1>
-    <div class="chips"><button data-act="play" data-shelf="all" data-i="0">Acak semua</button>
+    <div class="chips">${list.length ? '<button data-act="play" data-shelf="all" data-i="0">Acak semua</button>' : ''}
       ${Object.entries(AUTO).map(([id, [t]]) => `<a href="#playlist/${id}">${t}</a>`).join('')}</div>`
     + shelf('Terakhir diputar', songCards('recent', recent), 'large')
     + shelf('Pilihan cepat', quick.map((s, i) => row(s, i, 'play', 'quick')).join(''), 'quick')
+    + HOME.map(([id]) => `<div id="home-${id}"></div>`).join('')
     + shelf('Album untukmu', albums.map(([k, l]) => card(`#album/${encodeURIComponent(k)}`, withCover(l), l[0].album, l[0].albumArtist)).join(''), '', '#albums')
     + shelf('Artis', artists.map(([k, l]) => card(`#artist/${encodeURIComponent(k)}`, withCover(l), k, count(l.length))).join(''), 'round', '#artists')
-    + shelf('Baru ditambahkan', songCards('fresh', AUTO.recent[1]().slice(0, 12)), '', '#playlist/recent');
+    + shelf('Baru ditambahkan', songCards('fresh', AUTO.recent[1]().slice(0, 12)), '', '#playlist/recent')
+    + (list.length ? '' : EMPTY);
+}
+
+const EMPTY = `<div class="empty"><h1>Koleksimu masih kosong</h1>
+  <p>Cari lagu di atas lalu simpan, atau tambahkan file lagu dari perangkat ini. File yang kamu tambahkan bisa diputar tanpa internet.</p>
+  <button class="pill main" data-act="pick-files">${icon('plus')}Pilih file lagu</button></div>`;
+
+/* ---------- Online ---------- */
+
+let viewNo = 0;            // naik tiap ganti tampilan, supaya jawaban yang telat diabaikan
+const popular = new Map(); // isi rak beranda, disimpan selama aplikasi terbuka
+
+const HOME = [
+  ['yt', 'Populer di YouTube Indonesia', () => online.youtubeKey.get() ? online.youtubePopular() : []],
+  ['tren', 'Sedang tren di Audius', () => online.audiusTrending()],
+  ['lofi', 'Lo-fi buat santai', () => online.audiusTrending('Lo-Fi')],
+  ['electronic', 'Elektronik', () => online.audiusTrending('Electronic')],
+];
+function fillHome() {
+  const no = viewNo;
+  for (const [id, title, load] of HOME) {
+    if (!popular.has(id)) popular.set(id, load().catch?.(err => { console.warn(title, err); popular.delete(id); return []; }) ?? []);
+    Promise.resolve(popular.get(id)).then(list => {
+      const box = $(`#home-${id}`);
+      if (no === viewNo && box && list.length) box.innerHTML = shelf(title, songCards(id, remember(list)));
+    });
+  }
+}
+
+const results = new Map();  // "sumber:kata" -> hasil, supaya mengetik ulang tidak mencari ulang
+let searchTimer, lastQuery = '';
+const songRows = (name, list) => {
+  shelves[name] = list.map(s => s.id);
+  return `<ul>${list.map((s, i) => row(s, i, 'play', name)).join('')}</ul>`;
+};
+const section = (title, inner) => `<section class="block"><h2>${title}</h2>${inner}</section>`;
+
+function searchOnline(q) {
+  lastQuery = q;
+  $('#online').innerHTML = '<div id="on-youtube"></div>' + online.SOURCES.map(([id]) => `<div id="on-${id}"></div>`).join('') + '<div id="on-archive"></div>';
+  youtubeBox(q);
+  clearTimeout(searchTimer);
+  if (q.length < 2) return;
+  const all = [...online.SOURCES, ['archive', 'Konser dan rekaman lama', online.archiveSearch]];
+  const run = () => {
+    for (const [id, title, find] of all) {
+      ask(id, q, find, title, list => id === 'archive'
+        ? `<div class="shelf">${list.map(a => card(`#archive/${encodeURIComponent(a.id)}`, a, a.title, a.artist)).join('')}</div>`
+        : songRows(id, remember(list)));
+    }
+  };
+  if (all.every(([id]) => results.has(`${id}:${q}`))) run();
+  else searchTimer = setTimeout(run, 450);
+}
+
+// Mengisi satu bagian hasil: "Mencari", lalu isinya atau penjelasannya.
+async function ask(id, q, find, title, show, explain = err => err.status === 429 ? `Jatah pencarian ${title} sedang habis. Coba lagi nanti.` : `${title} tidak bisa dihubungi.`) {
+  const no = viewNo, key = `${id}:${q}`;
+  const fill = html => { const box = $(`#on-${id}`); if (no === viewNo && box) box.innerHTML = section(title, html); };
+  try {
+    if (!results.has(key)) {
+      fill('<p class="note">Mencari…</p>');
+      results.set(key, await find(q));
+    }
+    const list = results.get(key);
+    if (no === viewNo) fill(list.length ? show(list) : '<p class="note">Tidak ada yang cocok.</p>');
+  } catch (err) {
+    console.warn(title, err);
+    fill(`<p class="note">${esc(explain(err))}</p>`);
+  }
+}
+
+// Pencarian YouTube dijatah per hari, jadi hanya jalan saat diminta (tombol atau Enter).
+function youtubeBox(q) {
+  if (results.has(`youtube:${q}`)) return searchYoutube(q);
+  $('#on-youtube').innerHTML = section('YouTube', online.youtubeKey.get()
+    ? `<button class="pill main" data-act="search-youtube">Cari “${esc(q)}” di YouTube</button>`
+    : `<p class="note">Untuk lagu populer, pasang kunci YouTube gratis dulu.</p><button class="pill" data-act="youtube-key">Pasang kunci YouTube</button>`);
+}
+function searchYoutube(q) {
+  if (q && online.youtubeKey.get()) ask('youtube', q, online.youtubeSearch, 'YouTube', list => songRows('youtube', remember(list)), online.youtubeError);
+}
+
+async function archiveView(id) {
+  const no = viewNo, view = $('#view');
+  const back = `<button class="back" data-act="back-search">${icon('back')}Hasil cari</button>`;
+  view.innerHTML = back + '<p class="note">Membuka album…</p>';
+  try {
+    const a = await online.archiveAlbum(id);
+    if (no !== viewNo) return;
+    const list = remember(a.tracks);
+    view.innerHTML = back + heading(a.title, `${a.artist}, ${count(list.length)}`, list[0])
+      + (list.length ? playActs() + songList(list) : '<p class="note">Album ini tidak punya lagu yang bisa diputar.</p>');
+  } catch (err) {
+    console.warn(err);
+    if (no === viewNo) view.innerHTML = back + '<p class="note">Internet Archive tidak bisa dihubungi.</p>';
+  }
 }
 
 function render() {
+  viewNo++;
   const view = $('#view');
   const [name, arg] = [route.slice(1).split('/')[0], decodeURIComponent(route.split('/').slice(1).join('/'))];
   const q = $('#search').value.trim().toLowerCase();
   const tab = { album: 'albums', artist: 'artists', playlist: 'playlists' }[name] || name;
   for (const a of $('#nav').children) a.toggleAttribute('aria-current', a.hash === `#${tab}`);
-  $('#top').hidden = !songs.size;
   ctx = [];
   shelves = {};
 
-  if (!songs.size) {
-    view.innerHTML = `<div class="empty"><h1>Musikmu, di aplikasimu.</h1>
-      <p>Pilih file lagu dari perangkat ini. Lagunya disimpan di dalam aplikasi, tidak dikirim ke mana pun, dan bisa diputar tanpa internet.</p>
-      <button class="pill main" data-act="add">${icon('plus')}Tambah lagu</button></div>`;
-  } else if (q) {
+  if (q) {
     const words = q.split(/\s+/);
     const found = allSongs().filter(s => {
       const hay = `${s.title} ${s.artist} ${s.album}`.toLowerCase();
       return words.every(w => hay.includes(w));
     });
-    view.innerHTML = found.length ? songList(found) : `<p class="note">Tidak ada lagu yang cocok dengan “${esc(q)}”.</p>`;
+    view.innerHTML = (found.length ? `<section class="block"><h2>Koleksimu</h2>${songList(found)}</section>` : '') + '<div id="online"></div>';
+    searchOnline($('#search').value.trim());
+  } else if (name === 'archive') {
+    archiveView(arg);
+  } else if (!songs.size && ['songs', 'albums', 'artists'].includes(name)) {
+    view.innerHTML = EMPTY;
   } else if (name === 'home') {
     view.innerHTML = home();
+    fillHome();
   } else if (name === 'albums') {
     const groups = [...group(albumKey)].filter(([, l]) => l[0].album).sort((a, b) => cmp(a[1][0].album, b[1][0].album));
     view.innerHTML = heading('Album', `${groups.length} album`) + (groups.length
@@ -190,13 +299,13 @@ function renderPlayer() {
   document.documentElement.style.setProperty('--hue', s.hue);
   if (backdropOf !== s) {
     backdropOf = s;
-    for (const el of document.querySelectorAll('.backdrop')) el.innerHTML = s.cover ? `<img src="${coverUrl(s.cover)}" alt="">` : '';
+    for (const el of document.querySelectorAll('.backdrop')) el.innerHTML = s.cover ? `<img src="${esc(coverUrl(s.cover))}" alt="">` : '';
   }
   $('#now-thumb').innerHTML = art(s);
   document.title = `${s.title} · ${s.artist}`;
   $('#mini-open').innerHTML = `${art(s)}<div class="txt"><b>${esc(s.title)}</b><span>${esc(s.artist)}</span></div>`;
   $('#now-title').textContent = s.title;
-  $('#now-artist').textContent = s.album ? `${s.artist} · ${s.album}` : s.artist;
+  $('#now-artist').textContent = [s.artist, s.from || s.album].filter(Boolean).join(' · ');
   $('#now-fav').classList.toggle('on', s.fav);
   $('#now-fav').ariaPressed = s.fav;
   $('#shuffle').classList.toggle('on', p.shuffle);
@@ -208,6 +317,23 @@ function renderPlayer() {
   markCurrent();
   renderPane();
   renderTime();
+  placeVideo();
+}
+
+// Video YouTube harus selalu terlihat: di tempat cover saat pemutar terbuka, mengambang saat tertutup.
+// Iframe tidak boleh dipindah di DOM (videonya mulai ulang), jadi hanya posisinya yang mengikuti.
+const slotWatch = new ResizeObserver(() => placeVideo());
+for (const el of [$('#pane'), $('#now-thumb'), document.body]) slotWatch.observe(el);
+function placeVideo() {
+  const box = $('#yt'), on = !!current()?.video, open = !$('#now').hidden;
+  box.hidden = !on;
+  $('#now').classList.toggle('video', on);
+  document.documentElement.classList.toggle('docked', on && !open);
+  box.className = open ? '' : 'dock';
+  const slot = open && (pane === 'cover' ? $('#pane .art') : $('#now-thumb'));
+  if (!on || !slot) return box.removeAttribute('style');
+  const r = slot.getBoundingClientRect();
+  Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
 }
 
 let lyricEl = null;
@@ -220,13 +346,14 @@ function renderPane() {
   if (pane === 'cover') el.innerHTML = art(s);
   else if (pane === 'queue') {
     const keep = el.scrollTop;
-    el.innerHTML = `<ul class="queue">${p.queue.map((id, i) => songs.has(id) ? row(songs.get(id), i, 'jump') : '').join('')}</ul>`;
+    el.innerHTML = `<ul class="queue">${p.queue.map((id, i) => songOf(id) ? row(songOf(id), i, 'jump') : '').join('')}</ul>`;
     el.scrollTop = keep;
   } else {
     el.innerHTML = Array.isArray(s.lyrics)
       ? `<div class="lyrics">${s.lyrics.map(l => `<button data-act="seek-to" data-t="${Number(l.t)}">${esc(l.text) || '♪'}</button>`).join('')}</div>`
       : s.lyrics ? `<div class="lyrics plain">${esc(s.lyrics)}</div>`
-      : `<p class="note">Belum ada lirik. Tambahkan file <b>${esc(s.base)}.lrc</b> lewat tombol Tambah, dan liriknya akan berjalan mengikuti lagu.</p>`;
+      : searchingLyrics === s ? '<p class="note">Mencari lirik…</p>'
+      : `<p class="note">Liriknya tidak ditemukan. Kalau punya, tambahkan file <b>${esc(s.base)}.lrc</b> lewat tombol + di beranda.</p>`;
     el.scrollTop = 0;
     renderTime();
   }
@@ -236,8 +363,8 @@ let seeking = false;
 function renderTime() {
   const s = current();
   if (!s) return;
-  const t = seeking ? Number($('#seek').value) : audio.currentTime;
-  const d = Number.isFinite(audio.duration) ? audio.duration : s.duration;
+  const t = seeking ? Number($('#seek').value) : player.currentTime;
+  const d = Number.isFinite(player.duration) ? player.duration : s.duration;
   const f = d ? Math.min(1, t / d) : 0;
   const seek = $('#seek');
   seek.max = d || 1;
@@ -262,8 +389,32 @@ function renderTime() {
   }
 }
 
+const autoLyrics = () => localStorage.getItem('auto-lyrics') !== 'off';
+let searchingLyrics = null;
+async function fetchLyrics(s) {
+  // Lirik berwaktu tidak perlu dicari lagi; yang tidak ketemu dicoba lagi minggu depan.
+  if (!autoLyrics() || !navigator.onLine || Array.isArray(s.lyrics) || Date.now() - (s.lyricsAsked || 0) < 7 * 864e5) return;
+  const before = s.lyrics;
+  searchingLyrics = s;
+  if (pane === 'lyrics') renderPane();
+  try {
+    const found = await online.findLyrics(s);
+    if (s.lyrics === before) {
+      if (Array.isArray(found) || !s.lyrics) s.lyrics = found;
+      if (songs.has(s.id)) { s.lyricsAsked = Date.now(); db.put('songs', s); }
+    }
+  } catch (err) {
+    console.warn('Lirik', err);
+  }
+  if (searchingLyrics === s) searchingLyrics = null;
+  if (current() === s && pane === 'lyrics') renderPane();
+}
+
 function save() {
-  localStorage.setItem('player', JSON.stringify({ p, t: audio.currentTime }));
+  localStorage.setItem('player', JSON.stringify({
+    p, t: player.currentTime,
+    tracks: [...new Set(p.queue)].filter(id => !songs.has(id) && streamed.has(id)).map(id => slim(streamed.get(id))),
+  }));
 }
 
 const nextPos = () => p.pos + 1 < p.queue.length ? p.pos + 1 : p.repeat === 'all' ? 0 : -1;
@@ -272,7 +423,7 @@ const nextPos = () => p.pos + 1 < p.queue.length ? p.pos + 1 : p.repeat === 'all
 let ready = null;
 async function prepareNext() {
   const id = p.queue[nextPos()];
-  if (!id || ready?.id === id) return;
+  if (!id || ready?.id === id || songOf(id)?.source) return;
   const file = await db.get('files', id);
   if (file) ready = { id, file };
 }
@@ -285,16 +436,16 @@ async function load(pos, { play = true, at = 0 } = {}) {
   p.pos = pos;
   wantPlay = play;
   const s = current();
-  audio.pause();
+  player.pause();
   renderPlayer();
   if (!s) return;
-  const file = ready?.id === s.id ? ready.file : await db.get('files', s.id);
-  if (no !== loadNo) return;            // pengguna sudah pindah lagu lagi
-  if (!file) return toast(`File “${s.title}” tidak ditemukan`);
-  const old = audio.src;
-  audio.src = URL.createObjectURL(file);
-  if (old) URL.revokeObjectURL(old);
-  if (at) audio.currentTime = at;
+  if (s.source) player.open({ video: s.video, url: s.stream }, play, at);
+  else {
+    const file = ready?.id === s.id ? ready.file : await db.get('files', s.id);
+    if (no !== loadNo) return;          // pengguna sudah pindah lagu lagi
+    if (!file) return toast(`File “${s.title}” tidak ditemukan`);
+    player.open({ url: URL.createObjectURL(file) }, play, at);
+  }
   counted = false;
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -302,15 +453,12 @@ async function load(pos, { play = true, at = 0 } = {}) {
       artwork: s.cover ? [{ src: coverUrl(s.cover), type: s.cover.type }] : [],
     });
   }
-  if (play) start();
   save();
   prepareNext();
+  fetchLyrics(s);
 }
 
-function start() {
-  // Format yang tidak didukung ditangani di event 'error'.
-  audio.play().catch(err => ['AbortError', 'NotSupportedError'].includes(err.name) || console.warn(err));
-}
+const start = () => player.play();
 
 function shuffled(list) {
   const a = [...list];
@@ -329,18 +477,18 @@ function playList(ids, i) {
 }
 
 function next(auto = false) {
-  if (auto && p.repeat === 'one') { audio.currentTime = 0; return start(); }
+  if (auto && p.repeat === 'one') { player.currentTime = 0; return start(); }
   const n = nextPos();
   if (n >= 0) load(n);
   else load(0, { play: false });
 }
 function prev() {
-  if (audio.currentTime > 4 || p.pos <= 0) audio.currentTime = 0;
+  if (player.currentTime > 4 || p.pos <= 0) player.currentTime = 0;
   else load(p.pos - 1);
 }
 function toggle() {
   if (!current()) return;
-  audio.paused ? start() : audio.pause();
+  player.paused ? start() : player.pause();
 }
 
 function toggleShuffle() {
@@ -372,7 +520,7 @@ function unqueue(i) {
   if (o >= 0) p.order.splice(o, 1);
   if (i < p.pos) p.pos--;
   else if (i === p.pos) {
-    const playing = !audio.paused;
+    const playing = !player.paused;
     if (!p.queue.length) { p.pos = -1; stopAudio(); }
     else return load(Math.min(i, p.queue.length - 1), { play: playing });
   }
@@ -380,24 +528,26 @@ function unqueue(i) {
 }
 function stopAudio() {
   loadNo++;
-  audio.pause();
-  audio.removeAttribute('src');
-  audio.load();
+  player.clear();
 }
 
 let counted = false;
-audio.addEventListener('timeupdate', () => {
+player.addEventListener('timeupdate', () => {
   renderTime();
-  if (typeof sleepAt === 'number' && sleepAt && Date.now() >= sleepAt) { sleepAt = 0; audio.pause(); renderPlayer(); }
+  if (typeof sleepAt === 'number' && sleepAt && Date.now() >= sleepAt) { sleepAt = 0; player.pause(); renderPlayer(); }
   const s = current();
-  if (s && !counted && audio.currentTime > Math.min(30, (audio.duration || 60) / 2)) {
+  if (s && !counted && player.currentTime > Math.min(30, (player.duration || 60) / 2)) {
     counted = true;
     s.plays++;
     s.last = Date.now();
-    db.put('songs', s);
+    if (songs.has(s.id)) db.put('songs', s);
+    else {
+      history = [slim(s), ...history.filter(x => x.id !== s.id)].slice(0, 30);
+      localStorage.setItem('history', JSON.stringify(history));
+    }
   }
 });
-audio.addEventListener('ended', () => {
+player.addEventListener('ended', () => {
   if (sleepAt === 'end') {
     sleepAt = 0;
     const n = nextPos();
@@ -405,20 +555,19 @@ audio.addEventListener('ended', () => {
   }
   next(true);
 });
-audio.addEventListener('error', () => {
-  if (!audio.hasAttribute('src')) return;
+player.addEventListener('error', () => {
   toast(`“${current()?.title}” tidak bisa diputar, dilewati`);
   // Lanjut ke lagu berikutnya, kecuali seantrean memang rusak semua.
   if (wantPlay && nextPos() >= 0 && ++failures < p.queue.length) next();
 });
-audio.addEventListener('playing', () => { failures = 0; });
-for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => {
-  document.documentElement.classList.toggle('playing', !audio.paused);
+player.addEventListener('playing', () => { failures = 0; });
+for (const ev of ['play', 'pause']) player.addEventListener(ev, () => {
+  document.documentElement.classList.toggle('playing', !player.paused);
   for (const b of document.querySelectorAll('[data-act=toggle]')) {
-    b.innerHTML = icon(audio.paused ? 'play' : 'pause');
-    b.ariaLabel = audio.paused ? 'Putar' : 'Jeda';
+    b.innerHTML = icon(player.paused ? 'play' : 'pause');
+    b.ariaLabel = player.paused ? 'Putar' : 'Jeda';
   }
-  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = player.paused ? 'paused' : 'playing';
   save();
 });
 addEventListener('pagehide', save);
@@ -427,24 +576,24 @@ document.addEventListener('visibilitychange', () => document.hidden && save());
 if ('mediaSession' in navigator) {
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch { /* aksi tidak didukung */ } };
   on('play', start);
-  on('pause', () => audio.pause());
+  on('pause', () => player.pause());
   on('nexttrack', () => next());
   on('previoustrack', prev);
-  on('seekto', e => { audio.currentTime = e.seekTime; });
+  on('seekto', e => { player.currentTime = e.seekTime; });
   const report = () => {
-    if (Number.isFinite(audio.duration)) navigator.mediaSession.setPositionState?.({
-      duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: audio.playbackRate });
+    if (Number.isFinite(player.duration)) navigator.mediaSession.setPositionState?.({
+      duration: player.duration, position: Math.min(player.currentTime, player.duration), playbackRate: player.playbackRate });
   };
-  for (const ev of ['loadedmetadata', 'seeked', 'play']) audio.addEventListener(ev, report);
+  for (const ev of ['loadedmetadata', 'seeked', 'play']) player.addEventListener(ev, report);
 }
 
 const seek = $('#seek');
 seek.addEventListener('input', () => { seeking = true; renderTime(); });
-seek.addEventListener('change', () => { audio.currentTime = Number(seek.value); seeking = false; renderTime(); });
+seek.addEventListener('change', () => { player.currentTime = Number(seek.value); seeking = false; renderTime(); });
 
 const volume = $('#volume');
 function setVolume(v) {
-  audio.volume = volume.value = v;
+  player.volume = volume.value = v;
   volume.style.setProperty('--p', `${v * 100}%`);
   localStorage.setItem('volume', v);
 }
@@ -559,13 +708,15 @@ const openId = () => route.startsWith('#playlist/') ? decodeURIComponent(route.s
 
 function songMenu(id) {
   sheetSong = id;
-  const s = songs.get(id);
+  const s = songOf(id), mine = songs.has(id);
   openSheet(`<h2>${esc(s.title)}</h2>`
     + opt('m-next', 'Putar setelah ini') + opt('m-queue', 'Tambah ke antrean')
     + opt('m-fav', s.fav ? 'Hapus dari favorit' : 'Jadikan favorit')
     + opt('m-playlist', 'Tambah ke playlist')
     + (playlists.has(openId()) ? opt('m-unlist', 'Keluarkan dari playlist ini') : '')
-    + opt('m-delete', 'Hapus dari aplikasi'));
+    + (mine ? '' : opt('m-keep', 'Simpan ke koleksi'))
+    + (s.link ? opt('m-link', `Buka di ${esc(s.from)}`) : '')
+    + (mine ? opt('m-delete', s.source ? 'Hapus dari koleksi' : 'Hapus dari aplikasi') : ''));
 }
 function nameForm(act, title, value, button) {
   openSheet(`<form method="dialog" data-form="${act}"><h2>${title}</h2>
@@ -574,17 +725,35 @@ function nameForm(act, title, value, button) {
   sheet.querySelector('input').focus();
 }
 sheet.addEventListener('submit', async e => {
+  if (e.target.dataset.form === 'key') {
+    online.youtubeKey.set(new FormData(e.target).get('name').trim());
+    popular.clear();
+    toast(online.youtubeKey.get() ? 'Kunci YouTube dipasang' : 'Kunci YouTube dihapus');
+    return render();
+  }
   const name = new FormData(e.target).get('name').trim();
   if (!name) return e.preventDefault();
   const pl = e.target.dataset.form === 'rename' ? playlists.get(openId())
     : { id: `p${Date.now()}`, songs: sheetSong ? [sheetSong] : [] };
+  if (sheetSong && pl.songs.includes(sheetSong)) await keep(sheetSong);
   pl.name = name;
   playlists.set(pl.id, pl);
   await db.put('playlists', pl);
   render();
 });
 
+// Menyimpan lagu online ke koleksi (hanya infonya, bukan audionya).
+async function keep(id) {
+  const s = songOf(id);
+  if (songs.has(id)) return s;
+  s.added = Date.now();
+  songs.set(id, s);
+  await db.put('songs', s);
+  return s;
+}
+
 async function setFav(s) {
+  await keep(s.id);
   s.fav = !s.fav;
   await db.put('songs', s);
   renderPlayer();
@@ -596,8 +765,17 @@ async function setFav(s) {
 const actions = {
   add: () => openSheet('<h2>Tambah lagu</h2>' + opt('pick-files', 'Pilih file lagu')
     + ('webkitdirectory' in HTMLInputElement.prototype ? opt('pick-folder', 'Pilih satu folder') : '')
-    + '<p style="margin-top:12px">MP3, M4A, FLAC, OGG, Opus, WAV. File lirik .lrc dengan nama yang sama ikut terpasang.</p>'),
-  'pick-files': () => { sheet.close(); $('#pick-files').click(); },
+    + '<p style="margin-top:12px">MP3, M4A, FLAC, OGG, Opus, WAV. File lirik .lrc dengan nama yang sama ikut terpasang.</p>' + opt('settings', 'Pengaturan')),
+  settings: () => openSheet('<h2>Pengaturan</h2>'
+    + opt('youtube-key', `Kunci YouTube: ${online.youtubeKey.get() ? 'terpasang' : 'belum ada'}`)
+    + opt('toggle-lyrics', `Lirik otomatis: ${autoLyrics() ? 'nyala' : 'mati'}`)
+    + '<p style="margin-top:12px">Lirik otomatis mengirim judul dan artis lagu yang diputar ke lrclib.net. File lagumu tidak pernah dikirim.</p>'),
+  'toggle-lyrics': () => { localStorage.setItem('auto-lyrics', autoLyrics() ? 'off' : 'on'); actions.settings(); if (current()) fetchLyrics(current()); },
+  'youtube-key': () => openSheet(`<form method="dialog" data-form="key"><h2>Kunci YouTube</h2>
+    <p>Buat gratis di console.cloud.google.com: buat proyek, aktifkan “YouTube Data API v3”, lalu buat API key. Batasi kuncinya ke alamat aplikasi ini: <b>${esc(location.origin)}/*</b>. Kuncinya hanya disimpan di perangkat ini.</p>
+    <input type="text" name="name" aria-label="Kunci API YouTube" placeholder="AIza…" value="${esc(online.youtubeKey.get())}" autocomplete="off" spellcheck="false">
+    <button class="pill main" style="padding:0 20px">Simpan</button></form>`),
+  'pick-files': () => { if (sheet.open) sheet.close(); $('#pick-files').click(); },
   'pick-folder': () => { sheet.close(); $('#pick-folder').click(); },
   play: d => playList(d.shelf ? shelves[d.shelf] : ctx, Number(d.i)),
   'play-shuffled': () => { p.shuffle = true; playList(ctx, Math.floor(Math.random() * ctx.length)); },
@@ -605,15 +783,19 @@ const actions = {
   unqueue: d => unqueue(Number(d.i)),
   toggle, prev, next: () => next(), shuffle: toggleShuffle,
   repeat: () => { p.repeat = { off: 'all', all: 'one', one: 'off' }[p.repeat]; queueChanged(); },
-  'seek-to': d => { audio.currentTime = Number(d.t); renderTime(); },
-  pane: d => { pane = pane === d.pane ? 'cover' : d.pane; renderPane(); if (pane === 'queue') $('#pane .current')?.scrollIntoView({ block: 'center' }); },
+  'seek-to': d => { player.currentTime = Number(d.t); renderTime(); },
+  pane: d => { pane = pane === d.pane ? 'cover' : d.pane; renderPane(); placeVideo(); if (pane === 'queue') $('#pane .current')?.scrollIntoView({ block: 'center' }); },
   'close-now': () => { location.hash = route; },
   'fav-now': () => setFav(current()),
   menu: d => songMenu(d.id),
+  'search-youtube': () => searchYoutube($('#search').value.trim()),
+  'back-search': () => { const q = lastQuery; location.hash = '#home'; setTimeout(() => { $('#search').value = q; render(); }, 60); },
   'menu-now': () => songMenu(current().id),
   'm-next': () => { sheet.close(); enqueue(sheetSong, true); },
   'm-queue': () => { sheet.close(); enqueue(sheetSong, false); },
-  'm-fav': () => { sheet.close(); setFav(songs.get(sheetSong)); },
+  'm-fav': () => { sheet.close(); setFav(songOf(sheetSong)); },
+  'm-keep': async () => { sheet.close(); await keep(sheetSong); toast('Disimpan ke koleksi'); },
+  'm-link': () => { sheet.close(); window.open(songOf(sheetSong).link, '_blank', 'noopener'); },
   'm-playlist': () => openSheet('<h2>Tambah ke playlist</h2>' + opt('m-new', 'Buat playlist baru')
     + [...playlists.values()].map(x => opt('m-into', esc(x.name), `data-id="${esc(x.id)}"`)).join('')),
   'm-new': () => nameForm('create', 'Playlist baru', '', 'Buat'),
@@ -621,6 +803,7 @@ const actions = {
     sheet.close();
     const pl = playlists.get(d.id);
     if (pl.songs.includes(sheetSong)) return toast(`Sudah ada di ${pl.name}`);
+    await keep(sheetSong);
     pl.songs.push(sheetSong);
     await db.put('playlists', pl);
     toast(`Masuk ke ${pl.name}`);
@@ -634,7 +817,7 @@ const actions = {
     render();
   },
   'm-delete': () => openSheet(`<h2>Hapus “${esc(songs.get(sheetSong).title)}”?</h2>
-    <p>Lagu hilang dari aplikasi dan semua playlist. File asli di perangkatmu tidak ikut terhapus.</p>`
+    <p>Lagu hilang dari aplikasi dan semua playlist. ${songs.get(sheetSong).source ? 'Kamu bisa mencarinya lagi kapan saja.' : 'File asli di perangkatmu tidak ikut terhapus.'}</p>`
     + opt('m-delete-yes', 'Hapus lagu') + opt('close-sheet', 'Batal')),
   'm-delete-yes': () => { sheet.close(); deleteSong(sheetSong); },
   'close-sheet': () => sheet.close(),
@@ -668,17 +851,23 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if (e.target.matches('input') || sheet.open || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.code === 'Space' && !e.target.closest('button, a')) { e.preventDefault(); toggle(); }
-  else if (e.key === 'ArrowRight') audio.currentTime += 10;
-  else if (e.key === 'ArrowLeft') audio.currentTime -= 10;
+  else if (e.key === 'ArrowRight') player.currentTime += 10;
+  else if (e.key === 'ArrowLeft') player.currentTime -= 10;
   else if (e.key === 'Escape' && !$('#now').hidden) actions['close-now']();
 });
 $('#search').addEventListener('input', render);
+$('#search').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.target.blur();
+  searchYoutube(e.target.value.trim());
+});
 
 // Alamat #... = halaman. #now membuka pemutar, jadi tombol kembali HP menutupnya.
 function navigate() {
   const open = location.hash === '#now' && !!current();
   $('#now').hidden = !open;
   $('#main').inert = $('#nav').inert = $('#mini').inert = open;
+  placeVideo();
   if (open) return renderPlayer();
   const to = !location.hash || location.hash === '#now' ? '#home' : location.hash;
   if (to === route && $('#view').hasChildNodes()) return;
@@ -688,16 +877,23 @@ function navigate() {
   scrollTo(0, 0);
 }
 addEventListener('hashchange', navigate);
+// Menekan menu saat sedang mencari = tutup pencarian, juga kalau halamannya sama.
+$('#nav').addEventListener('click', () => {
+  if (!$('#search').value) return;
+  $('#search').value = '';
+  render();
+});
 
 /* ---------- Mulai ---------- */
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.warn);
 try {
   for (const s of await db.all('songs')) songs.set(s.id, s);
+  remember([...(saved.tracks || []), ...history]);
   for (const pl of await db.all('playlists')) playlists.set(pl.id, pl);
   const now = p.queue[p.pos];
-  p.queue = p.queue.filter(id => songs.has(id));
-  p.order = p.order.filter(id => songs.has(id));
+  p.queue = p.queue.filter(songOf);
+  p.order = p.order.filter(songOf);
   p.pos = p.queue[p.pos] === now ? p.pos : p.queue.indexOf(now);
   navigate();
   if (current()) load(p.pos, { play: false, at: saved.t || 0 });

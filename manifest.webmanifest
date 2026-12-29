@@ -1,7 +1,7 @@
 {
   "name": "Senandung",
   "short_name": "Senandung",
-  "description": "Pemutar musik pribadi, jalan tanpa internet",
+  "description": "Pemutar musik pribadi",
   "lang": "id",
   "id": "./",
   "start_url": "./",

@@ -82,7 +82,7 @@ h1 { font-size: 34px; font-weight: 800; line-height: 1.1; letter-spacing: -.022e
 .row .icon { color: var(--dim); margin-right: -10px; }
 .row.current b { color: var(--accent); }
 /* Batang naik-turun di cover lagu yang sedang diputar */
-.row.current .art::after { content: ''; position: absolute; inset: 0; --b: linear-gradient(#fff, #fff) no-repeat;
+.row.current .art::after { content: ''; position: absolute; inset: 0; z-index: 1; --b: linear-gradient(#fff, #fff) no-repeat;
   background: var(--b) 15px 34px / 4px 9px, var(--b) 23px 34px / 4px 18px, var(--b) 31px 34px / 4px 13px, rgb(0 0 0 / .5);
   background-position: 15px 70%, 23px 70%, 31px 70%, 0 0; }
 
@@ -105,10 +105,12 @@ h1 { font-size: 34px; font-weight: 800; line-height: 1.1; letter-spacing: -.022e
 .shelf.round { grid-auto-columns: 124px; }
 .shelf.quick { grid-template-rows: repeat(4, auto); grid-auto-columns: min(86vw, 370px); gap: 0 20px; }
 
-.empty { padding: 18vh 0 0; max-width: 440px; }
-.empty h1 { font-size: clamp(40px, 12vw, 60px); margin-bottom: 14px; }
+.empty { padding: 10vh 0 0; max-width: 440px; }
+.empty h1 { font-size: clamp(32px, 9vw, 48px); margin-bottom: 14px; }
 .empty p { color: var(--dim); margin-bottom: 24px; }
 .note { color: var(--dim); padding: 24px 0; }
+.block .note { padding: 4px 0 14px; }
+#view > .block:first-child, #online:first-child > :first-child .block { margin-top: 0; }
 
 #nav { position: fixed; z-index: 2; inset: auto 12px var(--bottom); height: var(--nav); display: flex; padding: 4px; border-radius: 31px; max-width: 560px; margin: 0 auto; }
 #nav a { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 550; color: rgb(255 255 255 / .8); border-radius: 27px; }
@@ -131,6 +133,16 @@ h1 { font-size: 34px; font-weight: 800; line-height: 1.1; letter-spacing: -.022e
 [data-pane=cover] #pane { display: grid; place-items: center; overflow: hidden; container-type: size; touch-action: none; padding: 0; }
 [data-pane=cover] #pane .art { width: min(100cqw - 52px, 100cqh - 40px, 480px); border-radius: 16px; box-shadow: 0 24px 60px rgb(0 0 0 / .5); transform: scale(.84); }
 .playing [data-pane=cover] #pane .art { transform: none; }
+/* Video YouTube, minimal 200x200 sesuai aturan pemutarnya */
+#yt { position: fixed; z-index: 4; overflow: hidden; border-radius: 14px; background: #000; }
+#yt iframe, #yt-frame { width: 100%; height: 100%; border: 0; display: block; }
+#yt.dock { z-index: 1; right: 12px; bottom: calc(var(--nav) + var(--mini) + var(--bottom) + 14px); width: 300px; height: 200px; box-shadow: 0 14px 40px rgb(0 0 0 / .5); }
+.docked #main { padding-bottom: calc(var(--nav) + var(--mini) + var(--bottom) + 240px); }
+#now.video { animation: none; }
+.video[data-pane=cover] #pane .art { width: min(100cqw - 24px, 760px); height: clamp(200px, min(100cqw, 760px) * .5625, 100cqh); aspect-ratio: auto; transform: none; transition: none; }
+.video:not([data-pane=cover]) #title { flex-wrap: wrap; }
+.video:not([data-pane=cover]) #now-thumb { flex: 0 0 100%; width: 100%; height: 200px; margin: 0; }
+.video:not([data-pane=cover]) #now-thumb .art { visibility: hidden; height: 100%; width: 100%; }
 #title { grid-area: title; width: 100%; max-width: 560px; margin: 0 auto; padding: 8px 26px; display: flex; align-items: center; gap: 13px; }
 #now-thumb { width: 58px; flex: none; }
 [data-pane=cover] #now-thumb { display: none; }
@@ -179,6 +191,8 @@ dialog input[type=text] { width: 100%; height: 50px; padding: 0 16px; border-rad
 
 #toast { position: fixed; z-index: 4; left: 50%; bottom: calc(var(--nav) + var(--mini) + var(--bottom) + 16px); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 11px 19px; border-radius: 22px; background: #fff; color: #111; font-weight: 550; opacity: 0; pointer-events: none; transition: opacity .2s; }
 #toast.show { opacity: 1; }
+/* Jangan menutupi video atau tombol pemutar */
+.docked #toast, #now:not([hidden]) ~ #toast { bottom: auto; top: calc(env(safe-area-inset-top) + 8px); max-width: calc(100vw - 128px); }
 
 @media (hover: hover) {
   .row:hover { background: var(--fill-1); }

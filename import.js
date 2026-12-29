@@ -51,7 +51,7 @@ function dominantHue(px) {
   return total < 24 * 24 * 6 ? null : bins.indexOf(Math.max(...bins)) * 15 + 7;
 }
 
-const hashHue = s => [...s].reduce((h, c) => (h * 31 + c.codePointAt(0)) % 360, 7);
+export const hashHue = s => [...s].reduce((h, c) => (h * 31 + c.codePointAt(0)) % 360, 7);
 
 export async function readSong(file) {
   const base = baseName(file.name);

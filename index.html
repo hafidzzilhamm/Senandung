@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Senandung</title>
 <meta name="apple-mobile-web-app-title" content="Senandung">
-<meta name="description" content="Pemutar musik pribadi, jalan tanpa internet">
+<meta name="description" content="Pemutar musik pribadi">
 <meta name="theme-color" content="#0b0b0f">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src blob:; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com; frame-src https://www.youtube.com; img-src 'self' blob: data: https:; media-src blob: https:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.audius.co https://api.openverse.org https://archive.org https://*.archive.org https://www.googleapis.com https://lrclib.net">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/192.png">
 <link rel="apple-touch-icon" href="icons/192.png">
@@ -51,8 +51,8 @@
 
 <main id="main">
   <header id="top">
-    <input id="search" class="glass" type="search" placeholder="Cari lagu, artis, album" aria-label="Cari" autocomplete="off">
-    <button class="icon glass" data-act="add" aria-label="Tambah lagu"><svg><use href="#i-plus"/></svg></button>
+    <input id="search" class="glass" type="search" placeholder="Cari lagu atau artis" enterkeyhint="search" aria-label="Cari" autocomplete="off">
+    <button class="icon glass" data-act="add" aria-label="Tambah lagu dan pengaturan"><svg><use href="#i-plus"/></svg></button>
   </header>
   <div id="view"></div>
 </main>
@@ -95,6 +95,8 @@
     </div>
   </div>
 </section>
+
+<div id="yt" class="dock" hidden><div id="yt-frame"></div></div>
 
 <dialog id="sheet" class="glass"></dialog>
 <div id="toast" role="status"></div>
